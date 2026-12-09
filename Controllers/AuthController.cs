@@ -17,16 +17,22 @@ namespace LibraryApi.Controllers
     {
         private readonly AppDbContext _context;
         private readonly TokenService _tokenService;
+        private readonly IConfiguration _configuration;
 
-        public AuthController(AppDbContext context, TokenService tokenService)
+        public AuthController(AppDbContext context, TokenService tokenService, IConfiguration configuration)
         {
             _context = context;
             _tokenService = tokenService;
+            _configuration = configuration;
         }
 
         [HttpPost("register")]
         public async Task<IActionResult> Register(RegisterDto dto)
         {
+            // Hosted demos can close sign-up while pre-created accounts keep signing in, borrowing and returning.
+            if (_configuration.GetValue<bool>("Demo:DisableRegistration"))
+                return StatusCode(StatusCodes.Status403Forbidden, new { title = "Registration is closed on this demo. Sign in with the demo reader account." });
+
             var email = dto.Email.Trim().ToLowerInvariant();
             if (await _context.Users.AnyAsync(user => user.Email == email))
                 return Conflict("An account with this email already exists.");

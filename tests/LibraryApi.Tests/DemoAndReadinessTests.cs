@@ -17,6 +17,50 @@ namespace LibraryApi.Tests;
 public sealed class DemoAndReadinessTests
 {
     [Fact]
+    public async Task ClosedRegistration_RefusesNewAccounts_ButAPreCreatedReaderCanBorrowAndReturn()
+    {
+        using var app = new TestApplication(new() { ["Demo:DisableRegistration"] = "true" });
+        using var client = app.CreateHttpsClient();
+        var password = ApiTest.NewPassword();
+        int bookId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Database.EnsureCreated();
+            db.Users.Add(new User { Email = "demo.reader@example.org", PasswordHash = BCrypt.Net.BCrypt.HashPassword(password), Role = "User" });
+            var book = new Book { Title = "Synthetic Atlas", Author = "Folio Studio", Category = "Science" };
+            db.Books.Add(book);
+            await db.SaveChangesAsync();
+            bookId = book.Id;
+        }
+
+        using var refused = await client.PostAsJsonAsync("/api/auth/register", new { email = "visitor@example.org", password = ApiTest.NewPassword() });
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Contains("Registration is closed", await refused.Content.ReadAsStringAsync());
+        using (var scope = app.Services.CreateScope())
+            Assert.False(await scope.ServiceProvider.GetRequiredService<AppDbContext>().Users.AnyAsync(u => u.Email == "visitor@example.org"));
+
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.False(session.GetProperty("registrationOpen").GetBoolean());
+        Assert.False(session.GetProperty("readOnlyDemo").GetBoolean());
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/session/login", new { email = "demo.reader@example.org", password })).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.True(session.GetProperty("authenticated").GetBoolean());
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+
+        using var borrowed = await client.PostAsync($"/api/loans/books/{bookId}", null);
+        Assert.Equal(HttpStatusCode.OK, borrowed.StatusCode);
+        var loan = (await borrowed.Content.ReadFromJsonAsync<LoanDto>())!;
+        Assert.Equal(1, (await client.GetFromJsonAsync<JsonElement>("/api/loans?status=active")).GetProperty("total").GetInt32());
+        Assert.True((await client.GetFromJsonAsync<JsonElement>($"/api/catalogue/{bookId}")).GetProperty("isBorrowed").GetBoolean());
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/loans/{loan.Id}/return", null)).StatusCode);
+        Assert.Equal(0, (await client.GetFromJsonAsync<JsonElement>("/api/loans?status=active")).GetProperty("total").GetInt32());
+        Assert.False((await client.GetFromJsonAsync<JsonElement>($"/api/catalogue/{bookId}")).GetProperty("isBorrowed").GetBoolean());
+    }
+
+    [Fact]
     public async Task ReadOnlyDemo_AllowsCatalogue_BlocksAccountsWritesAndPrivateRecords()
     {
         using var app = new TestApplication(new() { ["Demo:ReadOnly"] = "true" });

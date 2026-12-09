@@ -4,6 +4,7 @@ namespace LibraryApi.Configuration;
 public sealed class RuntimeModeSettings
 {
     public string? ReadOnly { get; set; }
+    public string? DisableRegistration { get; set; }
     public string? AllowedHosts { get; set; }
 
     public static bool HasExactHosts(string? hosts)

@@ -18,10 +18,11 @@ public sealed class SessionController(AppDbContext db, IAntiforgery antiforgery,
         Response.Headers.CacheControl = "no-store";
         var readOnlyDemo = configuration.GetValue<bool>("Demo:ReadOnly");
         if (readOnlyDemo)
-            return Ok(new { authenticated = false, email = (string?)null, isAdmin = false, csrfToken = (string?)null, readOnlyDemo });
+            return Ok(new { authenticated = false, email = (string?)null, isAdmin = false, csrfToken = (string?)null, readOnlyDemo, registrationOpen = false });
+        var registrationOpen = !configuration.GetValue<bool>("Demo:DisableRegistration");
         return Ok(new { authenticated = User.Identity?.IsAuthenticated == true,
             email = User.Identity?.IsAuthenticated == true ? User.Identity.Name : null,
-            isAdmin = User.IsInRole("Admin"), csrfToken = antiforgery.GetAndStoreTokens(HttpContext).RequestToken, readOnlyDemo });
+            isAdmin = User.IsInRole("Admin"), csrfToken = antiforgery.GetAndStoreTokens(HttpContext).RequestToken, readOnlyDemo, registrationOpen });
     }
     [HttpPost("login"), AllowAnonymous, EnableRateLimiting("auth")]
     public async Task<IActionResult> Login(LoginDto dto, CancellationToken ct)
