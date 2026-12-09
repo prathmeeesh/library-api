@@ -1,0 +1,36 @@
+name: Prepare reviewed release
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_reviewed:
+        description: 'The source diff and security release gates have been reviewed'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: libraryapi-release-preparation
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && inputs.candidate_reviewed
+    uses: ./.github/workflows/ci.yml
+  handoff:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: demo-release
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: libraryapi-release
+          path: release
+      - name: Record artifact checksums for approved manual upload
+        run: |
+          find release -type f -print0 | sort -z | xargs -0 sha256sum > release-checksums.sha256
+          echo 'Verified package prepared. No deployment was performed. Follow docs/deployment-runbook.md.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-checksums
+          path: release-checksums.sha256
+          retention-days: 14

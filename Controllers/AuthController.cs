@@ -1,15 +1,18 @@
-﻿using Microsoft.AspNetCore.Mvc;
 using LibraryApi.Data;
-using LibraryApi.Models;
 using LibraryApi.DTOs;
-using BCrypt.Net;
+using LibraryApi.Models;
 using LibraryApi.Services;
-
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
 
 namespace LibraryApi.Controllers
 {
     [ApiController]
     [Route("api/auth")]
+    [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     public class AuthController : ControllerBase
     {
         private readonly AppDbContext _context;
@@ -22,32 +25,42 @@ namespace LibraryApi.Controllers
         }
 
         [HttpPost("register")]
-        public IActionResult Register(RegisterDto dto)
+        public async Task<IActionResult> Register(RegisterDto dto)
         {
+            var email = dto.Email.Trim().ToLowerInvariant();
+            if (await _context.Users.AnyAsync(user => user.Email == email))
+                return Conflict("An account with this email already exists.");
+
             var user = new User
             {
-                Email = dto.Email,
+                Email = email,
                 PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
                 Role = "User"
             };
-
             _context.Users.Add(user);
-            _context.SaveChanges();
-
+            try
+            {
+                await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                // The unique index also protects simultaneous registration requests.
+                if (await _context.Users.AsNoTracking().AnyAsync(existing => existing.Email == email))
+                    return Conflict("An account with this email already exists.");
+                throw;
+            }
             return Ok("User created");
         }
 
         [HttpPost("login")]
-        public IActionResult Login(LoginDto dto)
+        public async Task<IActionResult> Login(LoginDto dto)
         {
-            var user = _context.Users.FirstOrDefault(x => x.Email == dto.Email);
-
+            var email = dto.Email.Trim().ToLowerInvariant();
+            var user = await _context.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Email == email);
             if (user == null || !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
                 return Unauthorized("Invalid credentials");
 
-            var token = _tokenService.CreateToken(user);
-            return Ok(token);
+            return Ok(_tokenService.CreateToken(user));
         }
-
     }
 }

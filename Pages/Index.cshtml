@@ -1,0 +1,40 @@
+@page
+@{ Layout = null; }
+<!doctype html>
+<html lang="en-GB">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Explore Folio, a personal library-management engineering project. Browse a synthetic catalogue and manage your borrowing." />
+    <meta name="color-scheme" content="light" />
+    <title>Folio · A little space for discovery</title>
+    <link rel="stylesheet" href="/css/site.css" asp-append-version="true" />
+    <script src="/js/app.js" asp-append-version="true" defer></script>
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <div class="shell">
+        <aside class="sidebar" aria-label="Main navigation">
+            <a class="brand" href="/" data-nav><span class="brand-icon" aria-hidden="true">f.</span><span>folio<span class="brand-caption">THE OPEN SHELF</span></span></a>
+            <p class="nav-label">YOUR LIBRARY</p>
+            <nav>
+                <a href="/" data-nav><span aria-hidden="true">⌂</span> Overview</a>
+                <a href="/catalogue" data-nav><span aria-hidden="true">▤</span> Discover books</a>
+                <a href="/loans" data-nav><span aria-hidden="true">↗</span> My borrowing</a>
+                <a href="/dashboard" data-nav data-private-nav hidden><span aria-hidden="true">◷</span> My dashboard</a>
+                <a href="/history" data-nav data-private-nav hidden><span aria-hidden="true">▤</span> Reading history</a>
+                <a href="/profile" data-nav data-private-nav hidden><span aria-hidden="true">○</span> My account</a>
+                <a href="/admin" data-nav id="admin-link" hidden><span aria-hidden="true">⚙</span> Administration</a>
+            </nav>
+            <div class="sidebar-note"><span class="small-label">MADE TO EXPLORE</span><p>A working library.<br>A thoughtful engineering project.</p><a href="/help" data-nav>About this demo <span aria-hidden="true">↗</span></a></div>
+            <div class="sidebar-bottom"><span class="status-dot" aria-hidden="true"></span> Personal portfolio project</div>
+        </aside>
+        <div class="workspace">
+            <header class="topbar"><span class="breadcrumb">LIBRARY / <strong id="location-label">OVERVIEW</strong></span><div id="account-nav" class="account-nav"></div></header>
+            <main id="main" tabindex="-1"><div id="app" aria-busy="true"><div class="empty"><h1>Opening the library…</h1><p>Loading the catalogue.</p></div></div></main>
+            <footer><span>Folio · Built with care, backed by .NET.</span><a href="/help" data-nav>Demo & privacy information</a></footer>
+        </div>
+    </div>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

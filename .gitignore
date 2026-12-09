@@ -5,15 +5,33 @@ obj/
 *.suo
 *.log
 appsettings.Development.json
-
-# Local configuration and secrets (never commit)
 appsettings.*.local.json
 .env
 .env.*
 !.env.example
-*.pubxml
-*.pubxml.user
+TestResults/
+coverage/
+*.trx
 *.pfx
 *.p12
 *.pem
+
+.tools/
+artifacts/
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
+*.pubxml
+*.pubxmluser
 *.key
+*.mdf
+*.ldf
+__pycache__/
+
+# Private agent and tool configuration
+.claude/
+CLAUDE.md
+AGENTS.md
+.codex/
+.cursor/
+.github/copilot-instructions.md
