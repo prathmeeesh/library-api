@@ -1,7 +1,9 @@
 using LibraryApi.Data;
 using LibraryApi.DTOs;
 using LibraryApi.Models;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Data;
 
 namespace LibraryApi.Services;
 public sealed class LibraryService(AppDbContext db, TimeProvider clock)
@@ -57,10 +59,9 @@ public sealed class LibraryService(AppDbContext db, TimeProvider clock)
     {
         if (!await db.Users.AnyAsync(u => u.Id == userId, ct)) throw new LibraryException(401, "Sign in again.");
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        // Serialize borrowing per account as well as per book. The row lock lives until commit.
-        var userExists = await db.Users.Where(u => u.Id == userId)
-            .ExecuteUpdateAsync(set => set.SetProperty(u => u.Role, u => u.Role), ct);
-        if (userExists != 1) throw new LibraryException(401, "Sign in again.");
+        // Serialize borrowing per account as well as per book. The lock lives until commit and needs no write access to Users.
+        await LockReader(userId, ct);
+        if (!await db.Users.AnyAsync(u => u.Id == userId, ct)) throw new LibraryException(401, "Sign in again.");
         if (await db.BorrowRecords.CountAsync(l => l.UserId == userId && l.ReturnedAt == null, ct) >= 3)
             throw new LibraryException(409, "Return a book before borrowing another. The limit is three active loans.");
         // One atomic conditional write wins. Availability and loan insertion commit together.
@@ -74,6 +75,18 @@ public sealed class LibraryService(AppDbContext db, TimeProvider clock)
         await transaction.CommitAsync(ct);
         var book = await db.Books.AsNoTracking().SingleAsync(b => b.Id == bookId, ct);
         return new(loan.Id, book.Id, book.Title, book.Author, loan.BorrowDate, loan.DueDate, null);
+    }
+
+    private async Task LockReader(int userId, CancellationToken ct)
+    {
+        // SQLite serializes writers on its own; the in-memory test host shares a single connection.
+        if (!db.Database.IsSqlServer()) return;
+        var outcome = new SqlParameter("@outcome", SqlDbType.Int) { Direction = ParameterDirection.Output };
+        await db.Database.ExecuteSqlRawAsync(
+            "EXEC @outcome = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 10000;",
+            new object[] { outcome, new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = $"folio-reader-{userId}" } }, ct);
+        if (outcome.Value is not int granted || granted < 0)
+            throw new LibraryException(409, "Another request for this account is in progress. Try again.");
     }
 
     public async Task Return(int loanId, int userId, bool admin, CancellationToken ct)
