@@ -61,6 +61,77 @@ public sealed class DemoAndReadinessTests
     }
 
     [Fact]
+    public async Task DemoReaderButton_SignsAFreshSignedOutVisitorInAsTheOrdinaryReaderWithoutAPassword()
+    {
+        using var app = new TestApplication(new() { ["Demo:DisableRegistration"] = "true", ["Demo:ReaderEmail"] = " Demo.Reader@example.org " });
+        int bookId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Database.EnsureCreated();
+            // The password is never used by the button and never leaves the server.
+            db.Users.Add(new User { Email = "demo.reader@example.org", PasswordHash = BCrypt.Net.BCrypt.HashPassword(ApiTest.NewPassword()), Role = "User" });
+            var book = new Book { Title = "Synthetic Atlas", Author = "Folio Studio", Category = "Science" };
+            db.Books.Add(book);
+            await db.SaveChangesAsync();
+            bookId = book.Id;
+        }
+
+        using var visitor = app.CreateHttpsClient();
+        var session = await visitor.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.False(session.GetProperty("authenticated").GetBoolean());
+        Assert.True(session.GetProperty("demoReader").GetBoolean());
+        Assert.Equal(HttpStatusCode.BadRequest, (await visitor.PostAsync("/api/session/demo-reader", null)).StatusCode);
+        Assert.False((await visitor.GetFromJsonAsync<JsonElement>("/api/session")).GetProperty("authenticated").GetBoolean());
+
+        session = await visitor.GetFromJsonAsync<JsonElement>("/api/session");
+        visitor.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await visitor.PostAsync("/api/session/demo-reader", null)).StatusCode);
+        visitor.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        session = await visitor.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.True(session.GetProperty("authenticated").GetBoolean());
+        Assert.Equal("demo.reader@example.org", session.GetProperty("email").GetString());
+        Assert.False(session.GetProperty("isAdmin").GetBoolean());
+        visitor.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+
+        using var borrowed = await visitor.PostAsync($"/api/loans/books/{bookId}", null);
+        Assert.Equal(HttpStatusCode.OK, borrowed.StatusCode);
+        var loan = (await borrowed.Content.ReadFromJsonAsync<LoanDto>())!;
+        Assert.Equal(1, (await visitor.GetFromJsonAsync<JsonElement>("/api/loans?status=active")).GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.NoContent, (await visitor.PostAsync($"/api/loans/{loan.Id}/return", null)).StatusCode);
+        Assert.False((await visitor.GetFromJsonAsync<JsonElement>($"/api/catalogue/{bookId}")).GetProperty("isBorrowed").GetBoolean());
+        Assert.Equal(HttpStatusCode.Forbidden, (await visitor.GetAsync("/api/admin/summary")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await visitor.PostAsync("/api/session/logout", null)).StatusCode);
+        Assert.False((await visitor.GetFromJsonAsync<JsonElement>("/api/session")).GetProperty("authenticated").GetBoolean());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await visitor.GetAsync("/api/loans")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("false", "demo.reader@example.org", "User", false, HttpStatusCode.NotFound)]
+    [InlineData("true", "", "User", false, HttpStatusCode.NotFound)]
+    [InlineData("true", "demo.reader@example.org", "Admin", true, HttpStatusCode.Forbidden)]
+    public async Task DemoReaderButton_OnlyOffersAnOrdinaryReaderOnAClosedWritableDemo(
+        string disableRegistration, string readerEmail, string role, bool offered, HttpStatusCode outcome)
+    {
+        using var app = new TestApplication(new() { ["Demo:DisableRegistration"] = disableRegistration, ["Demo:ReaderEmail"] = readerEmail });
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Database.EnsureCreated();
+            db.Users.Add(new User { Email = "demo.reader@example.org", PasswordHash = "not-a-login", Role = role });
+            await db.SaveChangesAsync();
+        }
+        using var visitor = app.CreateHttpsClient();
+        var session = await visitor.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.Equal(offered, session.GetProperty("demoReader").GetBoolean());
+        visitor.DefaultRequestHeaders.Add("X-CSRF-TOKEN", session.GetProperty("csrfToken").GetString());
+        Assert.Equal(outcome, (await visitor.PostAsync("/api/session/demo-reader", null)).StatusCode);
+        visitor.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        Assert.False((await visitor.GetFromJsonAsync<JsonElement>("/api/session")).GetProperty("authenticated").GetBoolean());
+    }
+
+    [Fact]
     public async Task ReadOnlyDemo_AllowsCatalogue_BlocksAccountsWritesAndPrivateRecords()
     {
         using var app = new TestApplication(new() { ["Demo:ReadOnly"] = "true" });
@@ -72,7 +143,7 @@ public sealed class DemoAndReadinessTests
         var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
         Assert.True(session.GetProperty("readOnlyDemo").GetBoolean());
         Assert.False(session.GetProperty("authenticated").GetBoolean());
-        foreach (var path in new[] { "/api/auth/register", "/api/auth/login", "/api/session/login", "/api/loans/books/1", "/api/books" })
+        foreach (var path in new[] { "/api/auth/register", "/api/auth/login", "/api/session/login", "/api/session/demo-reader", "/api/loans/books/1", "/api/books" })
             Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, new { email = "unused@example.org", password = ApiTest.NewPassword() })).StatusCode);
         foreach (var path in new[] { "/api/admin/summary", "/api/loans", "/api/books" })
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
