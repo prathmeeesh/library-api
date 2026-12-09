@@ -126,6 +126,11 @@ if (builder.Configuration["maintenance"] is { Length: > 0 } maintenance)
     await MaintenanceCommands.Run(app.Services, builder.Configuration, maintenance);
     return;
 }
+// Validate required settings before the host starts. ValidateOnStart still applies, but a failure inside
+// host start can be reported as a disposed-provider error by hosts that wrap startup (WebApplicationFactory).
+_ = app.Services.GetRequiredService<IOptions<RuntimeModeSettings>>().Value;
+_ = app.Services.GetRequiredService<IOptions<JwtSettings>>().Value;
+_ = app.Services.GetRequiredService<IOptions<DatabaseSettings>>().Value;
 if (!app.Environment.IsDevelopment()) app.UseHsts();
 app.UseHttpsRedirection();
 app.Use(async (context, next) =>
