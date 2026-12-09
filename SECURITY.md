@@ -1,23 +1,11 @@
-# Security Policy
+# Security status
 
-## Supported versions
+This candidate externalises JWT/database secrets and rejects the repository's historically exposed signing key by SHA-256 fingerprint. The value remains in public Git history and its use elsewhere is Unknown/potentially compromised. Local configuration rejection is not operational rotation or history cleanup. See [remediation record](docs/security-remediation.md) and [retirement procedure](docs/deployment-runbook.md).
 
-This repository holds the original .NET 8 prototype of the Library API. It is not maintained and receives no security fixes. .NET 8 reached end of support on 10 November 2026.
+Implemented controls include BCrypt hashing, validated DTOs, safe registration role, strict JWT validation, secure browser cookies/CSRF, current Admin checks, owner-restricted loans, database constraints, authentication rate limiting, generic unexpected errors and Development-only Swagger. Read-only API/controller reads require explicit DemoRead metadata; unmarked aliases, private reads and writes are denied. Production startup requires an explicit Demo:ReadOnly setting and exact AllowedHosts names; missing or wildcard configuration is rejected.
 
-## Historical credential exposure
+No security audit certification, production deployment or absence-of-all-vulnerabilities claim is made. The candidate scanner is scoped and heuristic; dependency audits report only currently known advisories. There is no individual JWT revocation, password recovery, email verification, distributed rate limiting or automatic demo-data cleanup.
 
-Commits `50fa502` and `034580f` included a JWT signing key in `appsettings.json`. The key is treated as compromised:
+Use independent cryptographically random keys for each environment. Keep deployment configuration in protected site settings, validate database TLS, use exact AllowedHosts and protect persistent Data Protection keys outside the public root. User Secrets is for development only. The current file-backed key mechanism does not itself encrypt files at rest; host protection must be verified before real accounts are enabled.
 
-- It has been removed from the current branch, but it remains in Git history and in any existing clones.
-- It must never be used. Any environment that trusted it must switch to a newly generated key. Changing the key invalidates every token signed with the old one.
-- The Folio (.NET 10) implementation refuses to start with this key.
-
-The committed connection string used Windows integrated authentication and contained no password.
-
-## Configuration
-
-Never commit keys, passwords or connection strings that contain credentials. Supply them through environment variables or untracked configuration files.
-
-## Reporting a vulnerability
-
-Please do not open a public issue containing exploit details or secret values. Report privately through GitHub's private vulnerability reporting (Security tab, "Report a vulnerability") if it is enabled, or contact the maintainer through their GitHub profile.
+Do not post credentials, personal records or exploit payloads containing secrets in public issues. Use GitHub's private vulnerability reporting if enabled, or establish a private owner contact before sharing sensitive details. No unverified disclosure email is advertised.

@@ -1,0 +1,154 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text.Json;
+using LibraryApi.Data;
+using LibraryApi.DTOs;
+using LibraryApi.Models;
+using LibraryApi.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+namespace LibraryApi.Tests;
+
+public sealed class DemoAndReadinessTests
+{
+    [Fact]
+    public async Task ReadOnlyDemo_AllowsCatalogue_BlocksAccountsWritesAndPrivateRecords()
+    {
+        using var app = new TestApplication(new() { ["Demo:ReadOnly"] = "true" });
+        using var client = app.CreateHttpsClient();
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureCreatedAsync();
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/catalogue")).StatusCode);
+        var session = await client.GetFromJsonAsync<JsonElement>("/api/session");
+        Assert.True(session.GetProperty("readOnlyDemo").GetBoolean());
+        Assert.False(session.GetProperty("authenticated").GetBoolean());
+        foreach (var path in new[] { "/api/auth/register", "/api/auth/login", "/api/session/login", "/api/loans/books/1", "/api/books" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, new { email = "unused@example.org", password = ApiTest.NewPassword() })).StatusCode);
+        foreach (var path in new[] { "/api/admin/summary", "/api/loans", "/api/books" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/books/1", new { title = "Not written" })).StatusCode);
+        Assert.Empty(await db.Users.ToListAsync());
+        Assert.Empty(await db.Books.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("Bearer")]
+    [InlineData("Browser")]
+    public async Task ReadOnlyDemo_PreviouslyIssuedAdminCredentialCannotReadPrivateDataOrWrite(string scheme)
+    {
+        using var app = new TestApplication(new() { ["Demo:ReadOnly"] = "true" });
+        using var client = app.CreateHttpsClient();
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureCreatedAsync();
+        var admin = new User { Email = "synthetic-admin@example.org", Role = "Admin", PasswordHash = "not-a-login" };
+        var borrowed = new Book { Title = "Synthetic borrowed book", Author = "Synthetic", IsBorrowed = true };
+        var available = new Book { Title = "Synthetic available book", Author = "Synthetic" };
+        var loan = new BorrowRecord { User = admin, Book = borrowed, BorrowDate = DateTime.UtcNow,
+            DueDate = DateTime.UtcNow.AddDays(14) };
+        db.AddRange(admin, borrowed, available, loan);
+        await db.SaveChangesAsync();
+
+        // Exercise a valid credential issued before a site is switched into read-only mode.
+        if (scheme == "Bearer")
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                new TokenService(Options.Create(app.Jwt)).CreateToken(admin));
+        else
+        {
+            var identity = new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, admin.Id.ToString()),
+                new Claim(ClaimTypes.Name, admin.Email), new Claim(ClaimTypes.Role, admin.Role) }, "Browser");
+            var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), new AuthenticationProperties
+            { IssuedUtc = DateTimeOffset.UtcNow, ExpiresUtc = DateTimeOffset.UtcNow.AddHours(1) }, "Browser");
+            var cookie = scope.ServiceProvider.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get("Browser").TicketDataFormat.Protect(ticket);
+            client.DefaultRequestHeaders.Add("Cookie", "__Host-LibrarySession=" + cookie);
+        }
+
+        var operations = new (HttpMethod Method, string Path, object? Body)[]
+        {
+            (HttpMethod.Get, "/api/admin/summary", null),
+            (HttpMethod.Get, "/api/account", null),
+            (HttpMethod.Get, "/api/admin/users", null),
+            (HttpMethod.Get, "/api/admin/inventory", null),
+            (HttpMethod.Get, "/API/ADMIN/loans", null),
+            (HttpMethod.Get, "/api/loans", null),
+            (HttpMethod.Head, "/api/admin/loans", null),
+            (HttpMethod.Post, "/api/books", new { title = "Injected book", author = "Synthetic" }),
+            (HttpMethod.Put, $"/api/books/{available.Id}", new { title = "Changed", author = "Synthetic", version = available.Version }),
+            (HttpMethod.Post, $"/api/books/{available.Id}/archive", new { version = available.Version }),
+            (HttpMethod.Post, $"/api/books/{available.Id}/restore", new { version = available.Version }),
+            (HttpMethod.Put, $"/api/admin/users/{admin.Id}/role", new { role = "User", expectedRole = "Admin" }),
+            (HttpMethod.Post, $"/api/loans/books/{available.Id}", null),
+            (HttpMethod.Post, $"/api/loans/{loan.Id}/return", null),
+            (HttpMethod.Post, "/api/session/logout", null)
+        };
+        foreach (var operation in operations)
+        {
+            using var request = new HttpRequestMessage(operation.Method, operation.Path);
+            if (operation.Body is not null) request.Content = JsonContent.Create(operation.Body);
+            using var response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.DoesNotContain(admin.Email, await response.Content.ReadAsStringAsync());
+        }
+        using var sessionResponse = await client.GetAsync("/api/session");
+        var session = await sessionResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(session.GetProperty("authenticated").GetBoolean());
+        Assert.False(session.GetProperty("isAdmin").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, session.GetProperty("email").ValueKind);
+        Assert.Equal(JsonValueKind.Null, session.GetProperty("csrfToken").ValueKind);
+        Assert.False(sessionResponse.Headers.Contains("Set-Cookie"));
+
+        db.ChangeTracker.Clear();
+        Assert.Single(await db.Users.ToListAsync());
+        Assert.Equal(2, await db.Books.CountAsync());
+        var unchanged = await db.Books.SingleAsync(b => b.Id == available.Id);
+        Assert.Equal(available.Title, unchanged.Title);
+        Assert.Equal(available.Version, unchanged.Version);
+        Assert.False(unchanged.IsArchived);
+        Assert.False(unchanged.IsBorrowed);
+        Assert.Null((await db.BorrowRecords.SingleAsync()).ReturnedAt);
+        Assert.True((await db.Books.SingleAsync(b => b.Id == borrowed.Id)).IsBorrowed);
+    }
+
+    [Fact]
+    public async Task ReadOnlyDemo_GuestSearchCategoryAvailabilityPaginationAndDetailsRemainUsable()
+    {
+        using var app = new TestApplication(new() { ["Demo:ReadOnly"] = "true" });
+        using var client = app.CreateHttpsClient();
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureCreatedAsync();
+        var first = new Book { Title = "Recovery A", Author = "Synthetic", Category = "Engineering" };
+        var second = new Book { Title = "Recovery B", Author = "Synthetic", Category = "Engineering" };
+        var archived = new Book { Title = "Recovery hidden", Author = "Synthetic", Category = "Engineering", IsArchived = true };
+        db.AddRange(first, second, archived,
+            new Book { Title = "Recovery borrowed", Author = "Synthetic", Category = "Engineering", IsBorrowed = true },
+            new Book { Title = "Recovery other", Author = "Synthetic", Category = "Fiction" });
+        await db.SaveChangesAsync();
+        var page = await client.GetFromJsonAsync<PageResult<Book>>(
+            "/api/catalogue?search=Recovery&category=Engineering&availableOnly=true&pageSize=1&page=2");
+        Assert.Equal(2, page!.Total);
+        Assert.Equal(second.Id, Assert.Single(page.Items).Id);
+        Assert.Equal(second.Id, (await client.GetFromJsonAsync<Book>($"/api/catalogue/{second.Id}"))!.Id);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/catalogue/{archived.Id}")).StatusCode);
+        Assert.Contains("Engineering", (await client.GetFromJsonAsync<string[]>("/api/catalogue/categories"))!);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/ready")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Readiness_MissingSchemaReturnsUnavailableWithoutDetails()
+    {
+        using var app = new TestApplication();
+        using var client = app.CreateHttpsClient();
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+        var response = await client.GetAsync("/ready");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.DoesNotContain("Sqlite", await response.Content.ReadAsStringAsync());
+    }
+}

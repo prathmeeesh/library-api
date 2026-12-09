@@ -1,0 +1,85 @@
+name: Verify LibraryApi
+on:
+  push:
+    branches: [main, 'folio/**']
+  pull_request:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      LIBRARYAPI_TEST_SQLSERVER: 'Server=(localdb)\MSSQLLocalDB;Integrated Security=true;TrustServerCertificate=true'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Candidate secret checks
+        run: python scripts/scan-source.py
+      - name: Restore
+        run: |
+          dotnet restore LibraryApi.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet tool restore
+      - name: Build and compiler analysis
+        run: dotnet build LibraryApi.sln --configuration Release --no-restore -warnaserror
+      - name: SQL Server and HTTP regression tests
+        run: |
+          SqlLocalDB start MSSQLLocalDB
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test LibraryApi.sln --configuration Release --no-build --logger "trx;LogFileName=ci.trx" --results-directory TestResults
+      - name: Dependency advisory gate
+        run: |
+          dotnet package list --project LibraryApi.sln --vulnerable --include-transitive --format json > TestResults/nuget-audit.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check-advisories.py TestResults/nuget-audit.json
+      - name: Browser dependencies and JavaScript check
+        working-directory: e2e
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm audit --audit-level=low
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --check ../wwwroot/js/app.js
+      - name: Publish portable IIS release artifact
+        run: dotnet publish LibraryApi.csproj --configuration Release --no-restore -p:UseAppHost=false -o artifacts/publish
+      - name: Inspect release artifact
+        run: python scripts/check-publish.py
+      - name: Browser, accessibility and restart verification of published output
+        run: |
+          dotnet dev-certs https
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/browser-verification.py --published
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libraryapi-release
+          path: artifacts/publish/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verification
+          path: |
+            TestResults/*.trx
+            TestResults/*verification.json
+            TestResults/*secret-scan.json
+            e2e/test-results/results.json
+          retention-days: 14
