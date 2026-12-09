@@ -22,10 +22,13 @@ builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 
 builder.Services.AddOptions<RuntimeModeSettings>().Configure(settings =>
     {
         settings.ReadOnly = builder.Configuration["Demo:ReadOnly"];
+        settings.DisableRegistration = builder.Configuration["Demo:DisableRegistration"];
         settings.AllowedHosts = builder.Configuration["AllowedHosts"];
     })
     .Validate(settings => settings.ReadOnly is null || bool.TryParse(settings.ReadOnly, out _),
         "Demo:ReadOnly must be true or false.")
+    .Validate(settings => settings.DisableRegistration is null || bool.TryParse(settings.DisableRegistration, out _),
+        "Demo:DisableRegistration must be true or false.")
     .Validate(settings => !builder.Environment.IsProduction() || bool.TryParse(settings.ReadOnly, out _),
         "Production requires an explicit Demo:ReadOnly setting.")
     .Validate(settings => !builder.Environment.IsProduction() || RuntimeModeSettings.HasExactHosts(settings.AllowedHosts),

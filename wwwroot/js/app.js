@@ -35,7 +35,7 @@ async function refreshSession() {
     document.querySelector('a[href="/loans"]').hidden = session.readOnlyDemo;
     document.getElementById('account-nav').innerHTML = session.readOnlyDemo ? link('/help', 'Read-only demo') : session.authenticated
         ? '<span class="account-email">' + escape(session.email) + '</span><button class="small secondary" data-action="logout">Sign out</button>'
-        : link('/login', 'Sign in') + link('/register', 'Join the library', 'button small');
+        : link('/login', 'Sign in') + (session.registrationOpen ? link('/register', 'Join the library', 'button small') : '');
 }
 function notify(message, error = false) {
     const notice = document.getElementById('notice');
@@ -91,7 +91,7 @@ async function detail(id) {
 }
 function account(register) {
     return '<div class="auth-layout"><div class="page-heading"><span class="eyebrow">A SPACE FOR YOUR NEXT CHAPTER</span><h1>' + (register ? 'Make yourself<br>at home.' : 'Welcome<br>back.') + '</h1><p>Discover the catalogue, borrow a book, and keep your reading organised. No payment details required.</p><p class="form-note">Personal portfolio demo. Use a non-sensitive email alias and a unique password. We do not send email or support password recovery.</p></div><form id="account-form" class="auth-form" data-register="' + register + '"><h2>' + (register ? 'Join the library' : 'Sign in') + '</h2><label>Email address<input name="email" type="email" required maxlength="320" autocomplete="username"></label><label>Password<input name="password" type="password" required ' + (register ? 'minlength="12" ' : '') + 'autocomplete="' + (register ? 'new-password' : 'current-password') + '"></label>' +
-        (register ? '<p class="form-note">At least 12 characters; at most 72 UTF-8 bytes. Never reuse an important password for a demo.</p>' : '') + '<p class="form-error" id="form-error" role="alert"></p><button>' + (register ? 'Create account' : 'Sign in') + '</button><p class="form-note">' + (register ? 'Already a member? ' + link('/login', 'Sign in') : 'New here? ' + link('/register', 'Create an account')) + '</p></form></div>';
+        (register ? '<p class="form-note">At least 12 characters; at most 72 UTF-8 bytes. Never reuse an important password for a demo.</p>' : '') + '<p class="form-error" id="form-error" role="alert"></p><button>' + (register ? 'Create account' : 'Sign in') + '</button><p class="form-note">' + (register ? 'Already a member? ' + link('/login', 'Sign in') : session.registrationOpen ? 'New here? ' + link('/register', 'Create an account') : 'Registration is closed on this demo. Sign in with the demo reader account.') + '</p></form></div>';
 }
 function loansTable(items, admin = false) {
     return '<div class="table-wrap"><table><caption class="sr-only">' + (admin ? 'Library borrowing records' : 'Your borrowing records') + '</caption><thead><tr><th scope="col">Book</th>' + (admin ? '<th scope="col">Borrower</th>' : '') + '<th scope="col">Borrowed</th><th scope="col">Due</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead><tbody>' +
@@ -202,7 +202,7 @@ async function render() {
         else if (path === '/admin/loans') content = await adminLoanView(params);
         else if (path === '/admin/inventory') content = await adminInventory(params);
         else if (path === '/admin/users') content = await adminUsers(params);
-        else if (path === '/login' || path === '/register') content = account(path === '/register');
+        else if (path === '/login' || path === '/register') content = account(path === '/register' && session.registrationOpen);
         else if (path === '/help') content = help();
         else content = empty('Page not found', 'Let’s get you back to the library.', link('/', 'Back to overview', 'button'));
         if (current === view) app.innerHTML = content;
