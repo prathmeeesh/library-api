@@ -117,6 +117,75 @@ public sealed class SqlServerTests
         Assert.Equal(3, await setup.Books.CountAsync(b => b.IsBorrowed));
     });
     [SqlServerFact]
+    public Task RestrictedHostedLogin_BorrowsReturnsAndSerializesEachReaderWithoutUserWrites() => WithDatabase(async options =>
+    {
+        await using var setup = new AppDbContext(options);
+        await setup.Database.MigrateAsync();
+        var reader = new User { Email = "restricted-reader@example.org", PasswordHash = "synthetic" };
+        var books = Enumerable.Range(1, 5).Select(i => new Book { Title = $"Restricted {i}", Author = "Synthetic" }).ToArray();
+        setup.Add(reader); setup.AddRange(books); await setup.SaveChangesAsync();
+        await WithRestrictedLogin(setup, async restricted =>
+        {
+            await using (var db = new AppDbContext(restricted))
+            {
+                var service = new LibraryService(db, TimeProvider.System);
+                var loan = await service.Borrow(books[0].Id, reader.Id, default);
+                Assert.True((await setup.Books.AsNoTracking().SingleAsync(b => b.Id == books[0].Id)).IsBorrowed);
+                await service.Return(loan.Id, reader.Id, false, default);
+                Assert.False((await setup.Books.AsNoTracking().SingleAsync(b => b.Id == books[0].Id)).IsBorrowed);
+                await service.Borrow(books[1].Id, reader.Id, default);
+                await service.Borrow(books[2].Id, reader.Id, default);
+            }
+            async Task<int> Borrow(int bookId)
+            {
+                await using var db = new AppDbContext(restricted);
+                try { await new LibraryService(db, TimeProvider.System).Borrow(bookId, reader.Id, default); return 200; }
+                catch (LibraryException e) { return e.Status; }
+            }
+            Assert.Equal(new[] { 200, 409 }, (await Task.WhenAll(Borrow(books[3].Id), Borrow(books[4].Id))).Order().ToArray());
+            Assert.Equal(3, await setup.BorrowRecords.CountAsync(l => l.UserId == reader.Id && l.ReturnedAt == null));
+            Assert.Equal(1, await setup.Books.CountAsync(b => (b.Id == books[3].Id || b.Id == books[4].Id) && !b.IsBorrowed));
+
+            await using var probe = new AppDbContext(restricted);
+            Assert.Equal(0, await probe.Database.SqlQuery<int>(
+                $"SELECT ISNULL(HAS_PERMS_BY_NAME(N'dbo.Users', N'OBJECT', N'UPDATE', N'Role', N'COLUMN'), 0) AS [Value]").SingleAsync());
+            var denied = await Assert.ThrowsAsync<SqlException>(() => probe.Users.Where(u => u.Id == reader.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(u => u.Role, "Admin")));
+            Assert.Contains(denied.Number, new[] { 229, 230 });
+            Assert.Equal("User", (await setup.Users.AsNoTracking().SingleAsync(u => u.Id == reader.Id)).Role);
+        });
+    });
+
+    // Mirrors the hosted demo identity: read access plus only the three lending grants.
+    private static async Task WithRestrictedLogin(AppDbContext owner, Func<DbContextOptions<AppDbContext>, Task> verify)
+    {
+        var login = "folio_app_" + Guid.NewGuid().ToString("N")[..12];
+        var secret = "Aa1!" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+        var connection = new SqlConnectionStringBuilder(owner.Database.GetConnectionString())
+        { IntegratedSecurity = false, UserID = login, Password = secret, Pooling = false };
+        // Names and secret are generated above from GUID characters only; nothing external reaches this DDL.
+        string createLogin = $"CREATE LOGIN [{login}] WITH PASSWORD = N'{secret}'", dropLogin = $"DROP LOGIN [{login}]";
+        string grants = $"""
+                CREATE USER [{login}] FOR LOGIN [{login}];
+                ALTER ROLE db_datareader ADD MEMBER [{login}];
+                GRANT VIEW DEFINITION ON SCHEMA::dbo TO [{login}];
+                GRANT INSERT ON dbo.BorrowRecords TO [{login}];
+                GRANT UPDATE (ReturnedAt) ON dbo.BorrowRecords TO [{login}];
+                GRANT UPDATE (IsBorrowed, Version) ON dbo.Books TO [{login}];
+                """;
+        await owner.Database.ExecuteSqlRawAsync(createLogin);
+        try
+        {
+            await owner.Database.ExecuteSqlRawAsync(grants);
+            await verify(new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(connection.ConnectionString).Options);
+        }
+        finally
+        {
+            SqlConnection.ClearAllPools();
+            await owner.Database.ExecuteSqlRawAsync(dropLogin);
+        }
+    }
+    [SqlServerFact]
     public Task EmailMigration_DuplicateNormalizedEmailsStopsWithoutDeletingAccounts() => WithDatabase(async options =>
     {
         await using var db=new AppDbContext(options);
